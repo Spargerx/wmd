@@ -526,24 +526,32 @@ async function processMedia(tabId, url, type, size, pageUrl) {
         console.log(`[WMD] Parsing HLS manifest: ${url}`);
         const hlsData = await parseHlsManifest(url);
 
-        // CRITICAL: Only keep master playlists, skip variant playlists
-        // Variant playlists are sub-streams of a master and should not be shown separately
-        if (!hlsData.isMasterPlaylist) {
-            console.log(`[WMD] Skipped variant playlist (not a master): ${url}`);
-            return;
-        }
+        if (hlsData.isMasterPlaylist) {
+            // Master playlist - keep it and mark all variants as seen
+            console.log(`[WMD] Master playlist detected with ${hlsData.qualities.length} variants`);
+            mediaItem.qualities = hlsData.qualities;
+            mediaItem.duration = hlsData.duration;
 
-        mediaItem.qualities = hlsData.qualities;
-        mediaItem.duration = hlsData.duration;
-
-        // Add all variant URLs to seen set to prevent them being detected separately
-        // This is important because the browser will fetch these variants and they would
-        // otherwise be captured as separate media items
-        for (const quality of hlsData.qualities) {
-            if (quality.url && quality.url !== url) {
-                seen.add(quality.url);
-                console.log(`[WMD] Pre-marked variant as seen: ${quality.url}`);
+            // Add all variant URLs to seen set to prevent them being detected separately
+            for (const quality of hlsData.qualities) {
+                if (quality.url && quality.url !== url) {
+                    seen.add(quality.url);
+                    seen.add(getVideoKey(quality.url));
+                    console.log(`[WMD] Pre-marked variant as seen: ${quality.url}`);
+                }
             }
+        } else {
+            // Media playlist (not a master)
+            // This could be:
+            // 1. A standalone stream (no master) - KEEP IT
+            // 2. A variant of a master we already have - already filtered by seenUrls check above
+            console.log(`[WMD] Media playlist detected (standalone): ${url}`);
+            mediaItem.qualities = [{
+                resolution: 'Default',
+                bandwidth: 0,
+                url: url
+            }];
+            mediaItem.duration = hlsData.duration;
         }
 
         // Apply duration filter for non-live streams

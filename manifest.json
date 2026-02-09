@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WMD - Web Media Downloader",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Detect video media from webpages with HLS/DASH stream support for external downloaders",
   "permissions": [
     "activeTab",
