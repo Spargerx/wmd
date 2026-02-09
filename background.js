@@ -369,6 +369,48 @@ async function parseHlsManifest(manifestUrl) {
             // Sort by bandwidth (highest first)
             result.qualities.sort((a, b) => b.bandwidth - a.bandwidth);
 
+            // For master playlists, fetch duration from the first variant
+            // Master playlists don't contain #EXTINF, only variants do
+            if (result.qualities.length > 0) {
+                try {
+                    const firstVariantUrl = result.qualities[0].url;
+                    console.log(`[WMD] Fetching duration from variant: ${firstVariantUrl}`);
+
+                    const variantResponse = await fetch(firstVariantUrl, {
+                        method: 'GET',
+                        credentials: 'omit',
+                        mode: 'cors'
+                    });
+
+                    if (variantResponse.ok) {
+                        const variantText = await variantResponse.text();
+                        const variantLines = variantText.split('\n');
+                        let totalDuration = 0;
+                        let hasEndList = false;
+
+                        for (const line of variantLines) {
+                            if (line.startsWith('#EXTINF:')) {
+                                const match = line.match(/#EXTINF:([0-9.]+)/);
+                                if (match) {
+                                    totalDuration += parseFloat(match[1]);
+                                }
+                            }
+                            if (line.includes('#EXT-X-ENDLIST')) {
+                                hasEndList = true;
+                            }
+                        }
+
+                        // Only set duration if stream has ENDLIST (not live)
+                        if (hasEndList && totalDuration > 0) {
+                            result.duration = Math.round(totalDuration);
+                            console.log(`[WMD] Stream duration: ${result.duration}s`);
+                        }
+                    }
+                } catch (e) {
+                    console.log(`[WMD] Could not fetch variant for duration: ${e.message}`);
+                }
+            }
+
         } else {
             // Media playlist - check for duration
             let totalDuration = 0;
@@ -557,38 +599,43 @@ async function requestMetadata(tabId, mediaId) {
             const item = cache.find(m => m.id === mediaId);
 
             if (item) {
-                // Only override URL-based title if scraped title is:
-                // 1. Non-empty and not generic
-                // 2. More specific (longer than URL-based title unless item.title is 'Video')
+                // For HLS/DASH, URL titles are usually generic (playlist.m3u8)
+                // So prefer scraped page titles for streams
                 if (response.title) {
                     const scrapedTitle = response.title.trim();
-                    const isGenericPageTitle = scrapedTitle.length > 50; // Very long = likely page title
-                    const isMoreSpecific = scrapedTitle.length > item.title.length || item.title === 'Video';
+                    const urlTitle = item.title;
 
-                    // Use scraped title only if it's meaningful and not a generic long page title
-                    if (scrapedTitle.length > 3 && scrapedTitle.length < 100 && isMoreSpecific) {
+                    // Use scraped title if:
+                    // 1. Current title is generic ("Video", "Playlist", etc.)
+                    // 2. For HLS/DASH streams (they rarely have descriptive URLs)
+                    // 3. Scraped title is reasonable length (4-100 chars)
+                    const isGenericUrlTitle = ['Video', 'Playlist', 'Index', 'Master'].includes(urlTitle) ||
+                        urlTitle.length < 4 ||
+                        /^[a-z0-9]+$/i.test(urlTitle);
+                    const isStreamType = item.type === 'hls' || item.type === 'dash';
+                    const isReasonableLength = scrapedTitle.length >= 4 && scrapedTitle.length <= 100;
+
+                    if (isReasonableLength && (isGenericUrlTitle || isStreamType)) {
                         item.title = scrapedTitle;
+                        console.log(`[WMD] Updated title to: ${scrapedTitle}`);
                     }
                 }
 
-                // Only use thumbnail if it looks like a video poster (not generic OG image)
-                // Video posters usually contain video/thumb/poster in the URL
-                if (response.thumbnail) {
+                // Use any thumbnail we get (most are relevant)
+                // Only skip if it's clearly a generic site logo
+                if (response.thumbnail && !item.thumbnail) {
                     const thumbUrl = response.thumbnail.toLowerCase();
-                    const isLikelyVideoPoster =
-                        thumbUrl.includes('poster') ||
-                        thumbUrl.includes('thumb') ||
-                        thumbUrl.includes('video') ||
-                        thumbUrl.includes('frame') ||
-                        thumbUrl.includes('preview');
+                    const isGenericLogo = thumbUrl.includes('logo') || thumbUrl.includes('favicon');
 
-                    // Only set if it looks like a video thumbnail, or if we have none
-                    if (isLikelyVideoPoster || !item.thumbnail) {
+                    if (!isGenericLogo) {
                         item.thumbnail = response.thumbnail;
                     }
                 }
 
-                if (response.duration > 0) item.duration = response.duration;
+                // Update duration from content script if we don't have one
+                if (response.duration > 0 && item.duration <= 0) {
+                    item.duration = response.duration;
+                }
             }
         }
     } catch (error) {
